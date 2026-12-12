@@ -1,7 +1,14 @@
 {
-  "version": "1.0.23",
+  "version": "1.0.24",
   "pending": [],
   "history": [
+    {
+      "version": "1.0.24",
+      "date": "2026-12-12",
+      "changes": [
+        "New look: logo in the header, a blue colour scheme that matches it, pill-shaped buttons with new icons, a transparent title bar, and friendlier empty states when no logger or data is loaded."
+      ]
+    },
     {
       "version": "1.0.23",
       "date": "2026-12-12",
