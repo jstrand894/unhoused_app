@@ -1,7 +1,14 @@
 {
-  "version": "1.0.22",
+  "version": "1.0.23",
   "pending": [],
   "history": [
+    {
+      "version": "1.0.23",
+      "date": "2026-12-12",
+      "changes": [
+        "Small fixes and improvements."
+      ]
+    },
     {
       "version": "1.0.22",
       "date": "2026-11-05",

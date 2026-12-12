@@ -1,5 +1,6 @@
 """Tkinter window: connect to a logger, download to .hobo + CSV, and look at the data."""
 import bisect
+import math
 import json
 import os
 import queue
@@ -17,7 +18,7 @@ from .decode import Readout
 from .device import Logger, logger_present
 from . import autostart, diagnose, theme, updates
 from .version import HISTORY, __author__, __version__, notes_for
-from .widgets import (Battery, Card, CheckItem, GearButton, IconButton, Light, MemoryBar, Pill, ProgressBar, Switch,
+from .widgets import (Battery, PlugBadge, Card, CheckItem, GearButton, IconButton, Light, MemoryBar, Pill, ProgressBar, Switch,
                       Tooltip, UnitSwitch, disc, round_rect)
 
 CONFIG = os.path.expanduser("~/.hobo_gui.json")
@@ -37,6 +38,11 @@ TEMP_COLOR = "#d1495b"
 RH_COLOR = "#2e86ab"
 
 
+def _rgb_of(hex_color):
+    h = hex_color.lstrip("#")
+    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+
+
 class Plot(tk.Canvas):
     """Temperature (left axis) and RH (right axis) over time.
 
@@ -47,6 +53,7 @@ class Plot(tk.Canvas):
 
     def __init__(self, master, **kw):
         super().__init__(master, highlightthickness=1, **kw)
+        self.empty_action = None      # called by the "Open file…" button on the empty chart
         self.series = None            # (epochs, times, temps, rhs, unit)
         self.view = None              # (i0, i1) visible sample index range, None = everything
         self._drag = None
@@ -84,6 +91,30 @@ class Plot(tk.Canvas):
             lo, hi = lo - 1, hi + 1
         span = hi - lo
         return lo - span * pad, hi + span * pad
+
+    def _empty(self, w, h):
+        """A ghost chart with a call to action, shown until there is data."""
+        x0, x1, y0, y1 = self._frame()
+        for i in range(5):
+            y = y0 + i * (y1 - y0) / 4
+            self.create_line(x0, y, x1, y, fill=theme.color("grid"), dash=(4, 6))
+        ghost = []
+        for k in range(41):
+            f = k / 40
+            ghost += [x0 + f * (x1 - x0), y0 + (y1 - y0) * (0.55 - 0.28 * math.sin(f * 2 * math.pi * 1.2 + 0.6) * (0.6 + 0.4 * f))]
+        self.create_line(*ghost, smooth=True, fill=theme.color("grid"), width=3, dash=(8, 7))
+        cx, cy = w / 2, h / 2
+        self.create_text(cx, cy - 26, text="No data yet", fill=theme.color("ink"), font=(UI_FONT, 16, "bold"))
+        self.create_text(cx, cy - 2, text="Read out a logger, or open a saved .hobo file.", fill=theme.color("empty"),
+                         font=(UI_FONT, 12))
+        bw, bh = 128, 34
+        round_rect(self, cx - bw / 2, cy + 18, cx + bw / 2, cy + 18 + bh, bh / 2, fill=theme.color("accent"),
+                   outline=theme.color("accent"), tags="cta")
+        self.create_text(cx, cy + 18 + bh / 2, text="Open file…", fill="#ffffff", font=(UI_FONT, 12, "bold"),
+                         tags="cta")
+        self.tag_bind("cta", "<Button-1>", lambda e: self.empty_action and self.empty_action())
+        self.tag_bind("cta", "<Enter>", lambda e: self.config(cursor="pointinghand"))
+        self.tag_bind("cta", "<Leave>", lambda e: self.config(cursor="arrow"))
 
     def _frame(self):
         w, h = self.winfo_width(), self.winfo_height()
@@ -134,7 +165,9 @@ class Plot(tk.Canvas):
         bw, bh = 188, 58
         bx = x + 14 if x + 14 + bw < x1 + self.MR - 4 else x - 14 - bw
         by = max(y0 + 4, min(y1 - bh - 4, min(yt, yr) - bh / 2))
-        round_rect(self, bx, by, bx + bw, by + bh, 6, fill=theme.color("tip_bg"), outline=theme.color("tip_border"),
+        round_rect(self, bx, by + 2, bx + bw, by + bh + 2, 12, fill=theme.color("shadow"), outline=theme.color("shadow"),
+                   tags="hover")
+        round_rect(self, bx, by, bx + bw, by + bh, 12, fill=theme.color("tip_bg"), outline=theme.color("tip_border"),
                    tags="hover")
         for k, line in enumerate(lines):
             self.create_text(bx + 10, by + 12 + k * 16, text=line, anchor="w", tags="hover",
@@ -178,8 +211,7 @@ class Plot(tk.Canvas):
         if w < 200 or h < 120:
             return
         if not self.series or not self.series[0]:
-            self.create_text(w / 2, h / 2, text="No data yet. Download from a logger or open a .hobo file.",
-                             fill=theme.color("empty"), font=(UI_FONT, 13))
+            self._empty(w, h)
             return
         epochs, times, temps, rhs, unit = self.series
         i0, i1 = self._visible()
@@ -233,12 +265,26 @@ class Plot(tk.Canvas):
         idx = list(range(i0, i1 + 1, step))
         if idx[-1] != i1:
             idx.append(i1)
+        # soft fade under the temperature line, drawn as short vertical strokes of fading colour
+        base, tint = _rgb_of(theme.color("plot_bg")), _rgb_of(tc)
+        step_px = 3
+        cols = [(x, pyt(temps[min(i1, max(i0, self._index_at(x)))])) for x in range(int(x0), int(x1) + 1, step_px)]
+        bands = 8
+        for x, yline in cols:
+            seg = (y1 - yline) / bands
+            if seg < 0.5:
+                continue
+            for b in range(bands):
+                a = 0.20 * (1 - (b + 0.5) / bands)
+                col = "#%02x%02x%02x" % tuple(round(base[j] + (tint[j] - base[j]) * a) for j in range(3))
+                self.create_line(x, yline + b * seg, x, yline + (b + 1) * seg + 0.6, fill=col, width=step_px + 0.6,
+                                 capstyle="butt")
         for vals, conv, color in ((rhs, pyr, rc), (temps, pyt, tc)):
             pts = []
             for i in idx:
                 pts += [px(epochs[i]), conv(vals[i])]
             if len(pts) >= 4:
-                self.create_line(*pts, fill=color, width=1.4)
+                self.create_line(*pts, fill=color, width=2, joinstyle="round", capstyle="round")
             elif len(pts) == 2:
                 disc(self, pts[0], pts[1], 3, color)
 
@@ -312,6 +358,8 @@ class App(tk.Tk):
         theme.refresh(True)
         self.configure(background=theme.color("window_bg"))
         self._build()
+        self._blend_titlebar()
+        self.after(250, self._blend_titlebar)    # again once the window is really on screen
         self.set_link("none")           # initial look: grey light, "No logger" pill, everything that needs a logger off
         self._build_menu()
         self.bind("<<TkSystemAppearanceChanged>>", lambda e: self._retheme())
@@ -476,6 +524,41 @@ class App(tk.Tk):
         self._cards.append(c)
         return c
 
+    def _blend_titlebar(self):
+        """Make the macOS title bar transparent so the window colour runs to the top edge (traffic lights stay)."""
+        if sys.platform != "darwin":
+            return
+        try:
+            import ctypes
+            import ctypes.util
+            objc = ctypes.cdll.LoadLibrary(ctypes.util.find_library("objc"))
+            objc.objc_getClass.restype = objc.sel_registerName.restype = ctypes.c_void_p
+            send = objc.objc_msgSend
+
+            def msg(obj, sel, *args, ret=ctypes.c_void_p, types=()):
+                send.restype, send.argtypes = ret, [ctypes.c_void_p, ctypes.c_void_p, *types]
+                return send(obj, objc.sel_registerName(sel.encode()), *args)
+
+            self.update_idletasks()
+            self.update()
+            app = msg(objc.objc_getClass(b"NSApplication"), "sharedApplication")
+            windows = msg(app, "windows")
+            win = None
+            for i in range(msg(windows, "count", ret=ctypes.c_ulong)):    # the visible window that has a title bar
+                w = msg(windows, "objectAtIndex:", i, types=[ctypes.c_ulong])
+                if msg(w, "isVisible", ret=ctypes.c_bool) and msg(w, "styleMask", ret=ctypes.c_ulong) & 1:
+                    win = w
+                    break
+            if not win:
+                return
+            msg(win, "setTitlebarAppearsTransparent:", 1, ret=None, types=[ctypes.c_bool])
+            msg(win, "setTitleVisibility:", 1, ret=None, types=[ctypes.c_long])       # NSWindowTitleHidden
+            mask = msg(win, "styleMask", ret=ctypes.c_ulong)
+            msg(win, "setStyleMask:", mask | (1 << 15), ret=None, types=[ctypes.c_ulong])   # full-size content view
+            self.content.pack_configure(pady=(38, 14))
+        except Exception:
+            pass   # cosmetic only
+
     def _build(self):
         self.notices = self.surface(tk.Frame(self, background=theme.color("window_bg")), "window_bg")
         self.notices.pack(fill="x")
@@ -483,16 +566,29 @@ class App(tk.Tk):
 
         content = self.surface(tk.Frame(self, background=theme.color("window_bg")), "window_bg")
         content.pack(fill="both", expand=True, padx=18, pady=(12, 14))
+        self.content = content
 
         # ---- top row: connection status on the left, settings on the right ----
         wbg = theme.color("window_bg")
         bar = self.surface(tk.Frame(content, background=wbg), "window_bg")
         bar.pack(fill="x", pady=(0, 8))
-        self.light = Light(bar, bg=wbg)
-        self.light.pack(side="left")
+        try:
+            self.logo = tk.PhotoImage(file=asset("logo.png")).subsample(2, 2)      # 40 px
+            tk.Label(bar, image=self.logo, borderwidth=0, highlightthickness=0, background=wbg).pack(
+                side="left", padx=(2, 10))
+            self._themed.append((bar.winfo_children()[-1], {"background": "window_bg"}))
+        except tk.TclError:
+            pass      # missing logo: just the name
+        title = self.surface(tk.Frame(bar, background=wbg), "window_bg")
+        title.pack(side="left", padx=(0, 22))
+        self.lbl(title, bg="window_bg", fg="ink", size=22, bold=True, text="Unhoused", padx=0).pack(side="left")
+        self.lbl(title, bg="window_bg", fg="accent", size=22, bold=True, text="Reader Pro", padx=0).pack(
+            side="left", padx=(3, 0))
+        self.light = Light(bar, bg=wbg)                       # kept for its state; the pill below is what shows
         self.link_text = tk.StringVar(value=LINK_TEXT["none"])
-        self.lbl(bar, bg="window_bg", fg="ink", size=13, bold=True, textvariable=self.link_text).pack(
-            side="left", padx=(2, 0))
+        self.top_pill = Pill(bar, "window_bg")
+        self.top_pill.pack(side="left", pady=(5, 0))
+        self.top_pill.set(LINK_TEXT["none"], "off")
         self.gear = GearButton(bar, self.open_settings, wbg)
         self.gear.pack(side="right")
 
@@ -505,12 +601,23 @@ class App(tk.Tk):
         lb = logger.body
         head = self.surface(tk.Frame(lb, background=theme.color("card_bg")))
         head.pack(fill="x")
+        self.logger_head = head
         self.lbl(head, size=19, bold=True, textvariable=self.info["Name"]).pack(side="left")
         self.status_pill = Pill(head)
         self.status_pill.pack(side="right")
-        self.lbl(lb, fg="key", size=12, textvariable=self.sub).pack(anchor="w", pady=(0, 10))
-        middle = self.surface(tk.Frame(lb, background=theme.color("card_bg")))
+        self.sub_label = self.lbl(lb, fg="key", size=12, textvariable=self.sub)
+        self.sub_label.pack(anchor="w", pady=(0, 10))
+        stage = self.surface(tk.Frame(lb, background=theme.color("card_bg")))      # holds the stats or the empty state
+        stage.pack(fill="x")
+        middle = self.surface(tk.Frame(stage, background=theme.color("card_bg")))
         middle.pack(fill="x")
+        self.stats_view = middle
+        self.empty_view = self.surface(tk.Frame(stage, background=theme.color("card_bg")))
+        PlugBadge(self.empty_view).pack(pady=(6, 6))
+        self.lbl(self.empty_view, size=15, bold=True, text="Plug in a logger", anchor="center").pack()
+        self.lbl(self.empty_view, fg="key", size=12, text="Seat it in the adapter and close HOBOware.\nIt shows up here on its own.",
+                 anchor="center", justify="center").pack(pady=(2, 0))
+        self.stage = stage
         grid = self.surface(tk.Frame(middle, background=theme.color("card_bg")))
         grid.pack(side="left", anchor="n")
         live_block = self.surface(tk.Frame(middle, background=theme.color("card_bg")))
@@ -545,6 +652,11 @@ class App(tk.Tk):
             self.lbl(grid, size=13, bold=True, textvariable=self.info[key], width=VALUE_W[key], anchor="w").grid(
                 row=r, column=col * 2 + 1, sticky="w", pady=2)
 
+        self.update_idletasks()
+        stage.config(width=middle.winfo_reqwidth(), height=middle.winfo_reqheight() + 56)
+        stage.pack_propagate(False)
+        self._show_stats(False)
+
         self.launch_panel = self.surface(tk.Frame(lb, background=theme.color("card_bg")))   # shown by "3  Launch…"
         self._build_launch_panel(self.launch_panel)
 
@@ -559,18 +671,24 @@ class App(tk.Tk):
         def button(text, icon, cmd, **kw):
             return IconButton(row, text, icon, cmd, **kw)
 
+        def arrow():
+            self.lbl(row, bg="window_bg", fg="key", size=15, text="›").pack(side="left", padx=4)
+
         self.btn_readout = button("1  Readout device", "download", self.readout_device, state="disabled", primary=True)
         self.btn_readout.pack(side="left")
+        arrow()
         self.btn_save = button("2  Save readout", "save", self.save_readout, state="disabled")
-        self.btn_save.pack(side="left", padx=8)
+        self.btn_save.pack(side="left")
+        arrow()
         self.btn_launch = button("3  Launch…", "launch", self.toggle_launch, state="disabled")
         self.btn_launch.pack(side="left")
-        self.btn_stop = button("Stop logging", "stop", self.stop_logger, state="disabled")
-        self.btn_stop.pack(side="left", padx=(24, 0))
-        self.btn_connect = button("Refresh", "refresh", self.connect)
-        self.btn_connect.pack(side="left", padx=(24, 8))
-        self.btn_open = button("Open file…", "open", self.open_file)
-        self.btn_open.pack(side="left")
+        # everyday extras sit apart and quieter: flat until hovered
+        self.btn_stop = button("Stop logging", "stop", self.stop_logger, state="disabled", quiet=True)
+        self.btn_connect = button("Refresh", "refresh", self.connect, quiet=True)
+        self.btn_open = button("Open file…", "open", self.open_file, quiet=True)
+        self.btn_stop.pack(side="left", padx=(28, 0))
+        self.btn_connect.pack(side="left", padx=(2, 0))
+        self.btn_open.pack(side="left", padx=(2, 0))
 
         # quick options live at the right end of the toolbar
         wbg = theme.color("window_bg")
@@ -617,6 +735,7 @@ class App(tk.Tk):
             side="bottom", fill="x", pady=(8, 0))
         self.plot = Plot(pb, height=200)
         self.plot.pack(fill="both", expand=True)
+        self.plot.empty_action = self.open_file
         self.current = None  # Readout being displayed
 
     # ---- helpers ----
@@ -737,6 +856,8 @@ class App(tk.Tk):
         self.link = state
         self.light.set(state)
         self.link_text.set(LINK_TEXT[state])
+        self._show_stats(state == "ok")
+        self.top_pill.set(LINK_TEXT[state], {"ok": "ok", "detected": "idle"}.get(state, "off"))
         if state != "ok":
             self.dismiss("battery")
             self.dismiss("memory")
@@ -877,8 +998,22 @@ class App(tk.Tk):
              ("save", "Save readout", "Save the data as a CSV"),
              ("launch", "Launch", "Set options, then restart"))
 
+    def _show_stats(self, connected):
+        if connected:
+            self.empty_view.pack_forget()
+            self.logger_head.pack(fill="x", before=self.sub_label)
+            self.stats_view.pack(fill="x")
+        else:
+            self.stats_view.pack_forget()
+            self.logger_head.pack_forget()
+            self.empty_view.pack(fill="both", expand=True)
+
     def _build_checklist(self, body):
-        self.lbl(body, fg="key", size=10, bold=True, text="CHECKLIST").pack(anchor="w")
+        head = self.surface(tk.Frame(body, background=theme.color("card_bg")))
+        head.pack(fill="x")
+        self.lbl(head, fg="key", size=10, bold=True, text="CHECKLIST").pack(side="left")
+        self.check_count = tk.StringVar(value="")
+        self.lbl(head, fg="accent", size=11, bold=True, textvariable=self.check_count).pack(side="right")
         # the steps and the "connect a logger" hint share one fixed-size area, so the card never changes size
         self.check_holder = self.surface(tk.Frame(body, background=theme.color("card_bg")))
         self.check_holder.pack(anchor="w", fill="x")
@@ -922,6 +1057,7 @@ class App(tk.Tk):
             self.check_hint.pack(anchor="nw", pady=(12, 0))
             for item, name in self._steps_ui.values():
                 item.set_state("blocked", animate=False)
+            self.check_count.set("")
             return
         self.check_hint.pack_forget()
         self.check_rows.pack(fill="x")
@@ -929,6 +1065,7 @@ class App(tk.Tk):
         states = {"readout": "done" if rd else "pending",
                   "save": "done" if sv else ("pending" if rd else "blocked"),
                   "launch": "done" if ln else ("pending" if sv else "blocked")}
+        self.check_count.set(f"{sum(v == 'done' for v in states.values())} of 3 done")
         for key, state in states.items():
             item, name = self._steps_ui[key]
             item.set_state(state)

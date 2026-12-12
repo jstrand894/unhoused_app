@@ -126,24 +126,53 @@ ICONS = {"refresh": icon_refresh, "download": icon_download, "open": icon_open, 
          "launch": icon_launch, "connect": icon_connect}
 
 
+class PlugBadge(tk.Canvas):
+    """A round tinted badge with the plug symbol (SF Symbol "powerplug", pre-rendered), for the empty state."""
+
+    def __init__(self, master, size=72):
+        super().__init__(master, width=size, height=size, highlightthickness=0, bd=0)
+        self.size = size
+        self.imgs = {}
+        for dark in (False, True):
+            try:
+                path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets",
+                                    "plug_dark.png" if dark else "plug_light.png")
+                self.imgs[dark] = tk.PhotoImage(file=path).subsample(2, 2)
+            except tk.TclError:
+                pass
+        self.bind("<<TkSystemAppearanceChanged>>", lambda e: (theme.refresh(), self.draw()))
+        self.draw()
+
+    def draw(self):
+        self.delete("all")
+        self.config(background=theme.color("card_bg"))
+        c = self.size / 2
+        tint = _hex(_mix(_rgb(self, theme.color("card_bg")), _rgb(self, theme.color("accent")), 0.14))
+        disc(self, c, c, c - 2, tint)
+        img = self.imgs.get(theme.is_dark())
+        if img:
+            self.create_image(c, c, image=img)
+
+
 class IconButton(tk.Canvas):
     """A rounded button with a vector icon and a label."""
 
-    LIGHT = dict(face="#ffffff", hover="#f1f1f1", press="#e2e2e2", border="#c8c8c8", text="#1d1d1f",
-                 off_face="#f5f5f5", off_border="#dddddd", off_text="#a8a8a8", off_icon="#b5b5b5")
-    DARK = dict(face="#5b5b5e", hover="#68686b", press="#48484a", border="#3a3a3c", text="#f5f5f7",
-                off_face="#434345", off_border="#3a3a3c", off_text="#7d7d80", off_icon="#7d7d80")
+    LIGHT = dict(face="#e8e8ef", hover="#dcdce6", press="#cfcfdb", border="#e8e8ef", text="#1d1d24",
+                 off_face="#eeeef3", off_border="#eeeef3", off_text="#a9a9b4", off_icon="#b8b8c2")
+    DARK = dict(face="#2b2b32", hover="#36363e", press="#24242a", border="#2b2b32", text="#f2f2f7",
+                off_face="#222227", off_border="#222227", off_text="#6c6c75", off_icon="#6c6c75")
 
-    def __init__(self, master, text, icon, command, state="normal", pad_x=14, height=30, primary=False):
+    def __init__(self, master, text, icon, command, state="normal", pad_x=12, height=34, primary=False, quiet=False):
         self._bg = master.winfo_toplevel().cget("background")
         super().__init__(master, highlightthickness=0, bd=0, background=self._bg, cursor="arrow")
         self.text, self.icon, self.command, self.state = text, icon, command, state
         self.primary = primary
+        self.quiet = quiet
         self.hover = self.pressed = False
         self.font = tkfont.nametofont("TkDefaultFont")
         self.pad_x = pad_x
         self.h = height
-        self.w = pad_x + 18 + 8 + self.font.measure(text) + pad_x
+        self.w = pad_x + 4 + 18 + 8 + self.font.measure(text) + pad_x
         self.config(width=self.w, height=self.h)
         self.bind("<Enter>", lambda e: self._set(hover=True))
         self.bind("<Leave>", lambda e: self._set(hover=False, pressed=False))
@@ -151,6 +180,18 @@ class IconButton(tk.Canvas):
         self.bind("<ButtonRelease-1>", self._release)
         self.bind("<<TkSystemAppearanceChanged>>", lambda e: (theme.refresh(), self.draw()))
         self.draw()
+
+    _imgs = {}
+
+    def _icon_image(self, variant):
+        key = (self.icon, variant)
+        if key not in IconButton._imgs:
+            path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "icons", f"{self.icon}_{variant}.png")
+            try:
+                IconButton._imgs[key] = tk.PhotoImage(file=path).subsample(2, 2)
+            except tk.TclError:
+                IconButton._imgs[key] = None
+        return IconButton._imgs[key]
 
     def set_primary(self, value):
         if bool(value) != self.primary:
@@ -188,14 +229,21 @@ class IconButton(tk.Canvas):
         text_col = pal["off_text"] if off else pal["text"]
         icon_col = pal["off_icon"] if off else None
         border = pal["off_border"] if off else pal["border"]
+        if self.quiet and not off and not self.primary:   # flat: only a hover fill
+            face = border = face if (self.hover or self.pressed) else self.winfo_toplevel().cget("background")
         if self.primary and not off:   # filled accent button with white content
             face = "#1f6f8f" if self.pressed else "#3a9bc1" if self.hover else BLUE
             text_col, icon_col, border = "#ffffff", "#ffffff", face
         self.config(background=self.winfo_toplevel().cget("background"))
-        round_rect(self, 1.5, 1.5, self.w - 1.5, self.h - 1.5, 7, fill=face, outline=border)
-        cx, cy = self.pad_x + 9, self.h / 2
-        ICONS[self.icon](self, cx, cy, icon_col)
-        self.create_text(self.pad_x + 18 + 8, cy, text=self.text, anchor="w", font=self.font, fill=text_col)
+        round_rect(self, 1, 1, self.w - 1, self.h - 1, (self.h - 2) / 2, fill=face, outline=border)
+        cx, cy = self.pad_x + 4 + 9, self.h / 2
+        img = self._icon_image("white" if (self.primary and not off) else
+                               ("off_" if off else "accent_") + ("d" if is_dark(self.winfo_toplevel()) else "l"))
+        if img:
+            self.create_image(cx, cy, image=img)
+        else:
+            ICONS[self.icon](self, cx, cy, icon_col)        # symbol file missing: fall back to the drawn icon
+        self.create_text(self.pad_x + 4 + 18 + 8, cy, text=self.text, anchor="w", font=self.font, fill=text_col)
 
 
 class Light(tk.Canvas):
@@ -504,7 +552,7 @@ class Card(tk.Canvas):
     """A rounded panel. Put content in `.body`. Width follows the space given; height follows the content
     (or fills the space when fill_height=True)."""
 
-    R = 14
+    R = 18
 
     def __init__(self, master, pad=16, fill_height=False):
         super().__init__(master, highlightthickness=0, bd=0, background=theme.color("window_bg"))
@@ -513,7 +561,11 @@ class Card(tk.Canvas):
         self._win = self.create_window(pad, pad, window=self.body, anchor="nw")
         self._req = (0, 0)
         self._job = None
+        self.hover = False
         self.bind("<Configure>", self._paint)
+        for w in (self, self.body):
+            w.bind("<Enter>", self._hover_check, add="+")
+            w.bind("<Leave>", self._hover_check, add="+")
         self._job = self.after(50, self._sync)
 
     def _sync(self):
@@ -538,11 +590,29 @@ class Card(tk.Canvas):
             self._job = None
         super().destroy()
 
+    def _hover_check(self, _e=None):
+        self.after(15, self._hover_now)
+
+    def _hover_now(self):
+        try:
+            w = self.winfo_containing(*self.winfo_pointerxy())
+        except (tk.TclError, KeyError):
+            w = None
+        while w is not None and w is not self:
+            w = w.master
+        on = w is self
+        if on != self.hover:
+            self.hover = on
+            self._paint()
+
     def _paint(self, e=None):
         w, h = self.winfo_width(), self.winfo_height()
         self.delete("bg")
-        round_rect(self, 1, 1, w - 1, h - 1, self.R, fill=theme.color("card_bg"), outline=theme.color("card_border"),
+        round_rect(self, 1, 3, w - 1, h - 0, self.R, fill=theme.color("shadow"), outline=theme.color("shadow"),
                    tags="bg")
+        edge = theme.color("accent") if self.hover else theme.color("card_border")
+        round_rect(self, 1, 1, w - 1, h - 3, self.R, fill=theme.color("card_bg"), outline=edge,
+                   width=2 if self.hover else 1, tags="bg")
         self.tag_lower("bg")
         self.itemconfigure(self._win, width=max(1, w - 2 * self.pad),
                            height=max(1, h - 2 * self.pad) if self.fill_height else 0)
@@ -633,6 +703,8 @@ class ProgressBar(tk.Canvas):
         w, h = self.winfo_width(), self.h
         if w < 4:
             return
+        if self.mode != "indeterminate" and self.value <= 0:
+            return                                   # idle: draw nothing (keeps the space, loses the stray line)
         round_rect(self, 0, 0, w, h, h / 2, fill=theme.color("track"), outline=theme.color("track"))
         if self.mode == "indeterminate":
             seg = w * 0.28
